@@ -8,17 +8,10 @@ const tls = require("tls");
 
 const SENTINEL = "SENTINEL-MEDAL-INIT-TOKEN";
 
-// cacheManager reads API_TOKEN when the module is loaded.
-process.env.API_TOKEN = SENTINEL;
-
 const startStub = async () => {
   const requestsSeen = [];
-  const pendingMedalResponses = [];
-
-  let resolveMedalRequestStarted;
-  const medalRequestStarted = new Promise((resolve) => {
-    resolveMedalRequestStarted = resolve;
-  });
+  const release = Promise.withResolvers();
+  const medalRequested = Promise.withResolvers();
 
   const server = http.createServer((req, res) => {
     requestsSeen.push(req.url);
@@ -51,8 +44,14 @@ const startStub = async () => {
       req.url === "/api/v1/roster/4/lite" ||
       req.url === "/api/v1/roster/6/lite"
     ) {
-      resolveMedalRequestStarted();
-      pendingMedalResponses.push(res);
+      medalRequested.resolve();
+      release.promise.then(() => {
+        const failed = req.url === "/api/v1/roster/6/lite";
+        res.writeHead(failed ? 401 : 200, {
+          "Content-Type": "application/json",
+        });
+        res.end(failed ? '{"error":"unavailable"}' : '{"profiles":{}}');
+      });
       return;
     }
 
@@ -68,13 +67,8 @@ const startStub = async () => {
     server,
     port: server.address().port,
     requestsSeen,
-    medalRequestStarted,
-    releaseMedalRequests() {
-      for (const res of pendingMedalResponses.splice(0)) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end('{"error":"medal recipient source unavailable"}');
-      }
-    },
+    medalRequested: medalRequested.promise,
+    releaseMedalRequests: release.resolve,
   };
 };
 
@@ -133,19 +127,15 @@ const redirectUpstreamTo = (port) => {
 };
 
 const main = async () => {
-  const {
-    server,
-    port,
-    requestsSeen,
-    medalRequestStarted,
-    releaseMedalRequests,
-  } = await startStub();
+  const { server, port, requestsSeen, medalRequested, releaseMedalRequests } =
+    await startStub();
 
   const restoreNetwork = redirectUpstreamTo(port);
 
   // initializeCache normally schedules future refreshes. Suppress the real
   // timers so this test can finish immediately.
   const realSetTimeout = global.setTimeout;
+  const realClearTimeout = global.clearTimeout;
   global.setTimeout = () => 1;
 
   // A Medal cache problem must not reach process.exit.
@@ -159,27 +149,21 @@ const main = async () => {
     );
   };
 
-  // Require after API_TOKEN and test seams are configured.
-  const cacheManager = require("./cacheManager");
-
-  let initializationPromise;
+  const originalToken = process.env.API_TOKEN;
+  process.env.API_TOKEN = SENTINEL;
+  let timer;
+  const watchdog = new Promise((_, reject) => {
+    timer = realSetTimeout(() => {
+      reject(new Error("Medal startup integration did not finish"));
+    }, 10_000);
+  });
 
   try {
-    initializationPromise = cacheManager.initializeCache();
-
-    // Startup-critical cache initialization must finish even though the
-    // Medal recipient requests are still pending.
+    const cacheManager = require("./cacheManager");
+    // The stub cannot reply until the test explicitly releases it.
     await Promise.race([
-      initializationPromise,
-      new Promise((_, reject) => {
-        realSetTimeout(() => {
-          reject(
-            new Error(
-              "initializeCache waited for the Medal recipient cache to finish",
-            ),
-          );
-        }, 1000);
-      }),
+      Promise.all([cacheManager.initializeCache(), medalRequested]),
+      watchdog,
     ]);
 
     assert.ok(
@@ -197,21 +181,6 @@ const main = async () => {
       "expected the existing Groups cache to initialize",
     );
 
-    // The initial Medal refresh should still be started; it simply must not
-    // block the startup-critical initialization path.
-    await Promise.race([
-      medalRequestStarted,
-      new Promise((_, reject) => {
-        realSetTimeout(() => {
-          reject(
-            new Error(
-              "expected initialization to start the Medal recipient cache refresh",
-            ),
-          );
-        }, 500);
-      }),
-    ]);
-
     assert.strictEqual(
       exitCalled,
       false,
@@ -224,29 +193,34 @@ const main = async () => {
       "expected initializeCache to finish while the Medal recipient cache is still pending",
     );
 
+    const initialRefresh = cacheManager.recoverMedalRecipientRosterCache();
+    releaseMedalRequests();
+    assert.strictEqual(await Promise.race([initialRefresh, watchdog]), null);
+    assert.strictEqual(
+      requestsSeen.filter((path) => path.endsWith("/lite")).length,
+      5,
+      "recovery joined the five startup feeds",
+    );
+    assert.strictEqual(cacheManager.getCachedMedalRecipientRoster(), undefined);
+    assert.strictEqual(cacheManager.cacheTime.medalRecipients, undefined);
+    assert.strictEqual(exitCalled, false);
     console.log(
       "cacheManager: Medal recipient initialization does not block startup - OK",
     );
   } finally {
     // Release any deliberately hanging requests before restoring the real
     // timers/network so the test does not leave open sockets behind.
+    realClearTimeout(timer);
     releaseMedalRequests();
-
-    if (initializationPromise) {
-      try {
-        await initializationPromise;
-      } catch {
-        // Cleanup only. Any meaningful failure is reported by the assertions
-        // above or by initializeCache's own fatal path.
-      }
-    }
-
+    if (originalToken === undefined) delete process.env.API_TOKEN;
+    else process.env.API_TOKEN = originalToken;
     process.exit = realExit;
     global.setTimeout = realSetTimeout;
     restoreNetwork();
 
     await new Promise((resolve) => {
       server.close(resolve);
+      server.closeAllConnections();
     });
   }
 };
