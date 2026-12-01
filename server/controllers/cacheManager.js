@@ -9,7 +9,6 @@ let cacheStatus = {
   reserve: false,
   individual: false,
   groups: false,
-  medalRecipients: false,
 };
 
 let cachedCombatRoster;
@@ -17,6 +16,9 @@ let cachedReserveRoster;
 let cachedIndividual;
 let cachedGroups;
 let cachedMedalRecipientRoster;
+let medalRefreshInFlight;
+let medalRecoveryAllowedAt = 0;
+const MEDAL_RECOVERY_COOLDOWN_MS = 30_000;
 let cacheTime = {};
 
 axiosRetry(axios, {
@@ -65,7 +67,7 @@ const updateReserveRosterCache = async () => {
   }
 };
 
-const updateMedalRecipientRosterCache = async () => {
+const refreshMedalRecipientRoster = async () => {
   try {
     const requestOptions = {
       timeout: 5000,
@@ -77,38 +79,63 @@ const updateMedalRecipientRosterCache = async () => {
       },
     };
 
-    const [
-      combatResponse,
-      reserveResponse,
-      eloaResponse,
-      wallOfHonorResponse,
-      pastMembersResponse,
-    ] = await Promise.all([
-      axios("https://api.7cav.us/api/v1/roster/1/lite", requestOptions),
-      axios("https://api.7cav.us/api/v1/roster/2/lite", requestOptions),
-      axios("https://api.7cav.us/api/v1/roster/3/lite", requestOptions),
-      axios("https://api.7cav.us/api/v1/roster/4/lite", requestOptions),
-      axios("https://api.7cav.us/api/v1/roster/6/lite", requestOptions),
-    ]);
-
-    const retiredResponse = filterRetiredRoster(pastMembersResponse.data);
+    const rosterIds = [1, 2, 3, 4, 6];
+    // A failed feed must not release the shared refresh while its peers are running.
+    const results = await Promise.allSettled(
+      rosterIds.map(async (id) => {
+        const response = await axios(
+          `https://api.7cav.us/api/v1/roster/${id}/lite`,
+          requestOptions,
+        );
+        return response.data;
+      }),
+    );
+    const [combat, reserve, eloa, wallOfHonor, retired] = results.map(
+      (result, index) => {
+        const id = rosterIds[index];
+        if (result.status === "rejected")
+          throw new Error(`Roster ${id} request failed`);
+        const profiles = result.value?.profiles;
+        if (
+          !profiles ||
+          typeof profiles !== "object" ||
+          Array.isArray(profiles)
+        )
+          throw new Error(`Roster ${id} returned invalid profiles`);
+        return id === 6 ? filterRetiredRoster(result.value).profiles : profiles;
+      },
+    );
 
     cachedMedalRecipientRoster = {
-      profiles: {
-        ...(combatResponse.data?.profiles ?? {}),
-        ...(reserveResponse.data?.profiles ?? {}),
-        ...(eloaResponse.data?.profiles ?? {}),
-        ...(wallOfHonorResponse.data?.profiles ?? {}),
-        ...(retiredResponse.profiles ?? {}),
-      },
+      profiles: { ...combat, ...reserve, ...eloa, ...wallOfHonor, ...retired },
     };
 
     cacheTime["medalRecipients"] = Date.now();
-    cacheStatus.medalRecipients = true;
+    medalRecoveryAllowedAt = 0;
+    return cachedMedalRecipientRoster;
   } catch (error) {
+    medalRecoveryAllowedAt = performance.now() + MEDAL_RECOVERY_COOLDOWN_MS;
     console.error("Failed to update Medal recipient cache:", error.message);
-    cacheStatus.medalRecipients = false;
+    return null;
   }
+};
+
+const updateMedalRecipientRosterCache = () => {
+  if (!medalRefreshInFlight) {
+    medalRefreshInFlight = refreshMedalRecipientRoster().finally(() => {
+      medalRefreshInFlight = undefined;
+    });
+  }
+  return medalRefreshInFlight;
+};
+
+// Resolve to a usable snapshot, or null if recovery failed or is cooling down.
+const recoverMedalRecipientRosterCache = () => {
+  if (cachedMedalRecipientRoster)
+    return Promise.resolve(cachedMedalRecipientRoster);
+  if (medalRefreshInFlight) return medalRefreshInFlight;
+  if (performance.now() < medalRecoveryAllowedAt) return Promise.resolve(null);
+  return updateMedalRecipientRosterCache();
 };
 
 const updateCachedIndividual = async (userName) => {
@@ -234,6 +261,7 @@ const getCachedGroups = () => {
 module.exports = {
   updateCachedIndividual,
   updateMedalRecipientRosterCache,
+  recoverMedalRecipientRosterCache,
   getCachedCombatRoster,
   getCachedReserveRoster,
   getCachedMedalRecipientRoster,
