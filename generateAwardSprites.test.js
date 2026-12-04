@@ -41,8 +41,14 @@ const {
   validateManifest,
   spliceSheet,
   readSheet,
+  RIBBON,
+  MEDAL,
+  PREVIEW,
+  previewCellWidth,
+  renderPreview,
   run,
 } = require("./generateAwardSprites");
+const { prTitle, prBody } = require("./awardSpritePr");
 
 // Synthetic stand-in for AWARD_CATALOG, in the real catalog's shape: an ordered
 // array of plain objects keyed by `name`. Shared by the in-memory Map fixture
@@ -144,6 +150,27 @@ async function makeSheet(file, width, tileH, colors) {
     .composite(bands)
     .png()
     .toFile(file);
+}
+
+// [x, y] of the center of cell i in a preview's ribbon or medal column.
+function previewCellCenter(kind, i) {
+  const { pad, gap } = PREVIEW;
+  const cellH =
+    (kind === "ribbon" ? RIBBON : MEDAL).tileHeight * PREVIEW[kind].scale +
+    2 * pad;
+  const left = kind === "ribbon" ? 0 : previewCellWidth("ribbon") + gap;
+  return [left + previewCellWidth(kind) / 2, i * cellH + cellH / 2];
+}
+
+// Render a preview and return a reader for the [r, g, b] at (x, y).
+async function previewPixels(tiles, paths) {
+  const { data, info } = await sharp(await renderPreview(tiles, paths))
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return (x, y) => {
+    const off = (y * info.width + x) * info.channels;
+    return [...data.subarray(off, off + 3)];
+  };
 }
 
 async function rowColor(sheetPath, y) {
@@ -1250,12 +1277,9 @@ async function main() {
     JSON.parse(fs.readFileSync(paths.manifest, "utf8")).length === 2,
   );
 
-  // --- run: medal geometry still warns, and the warning reaches the log ---
-  // The medal normalizer resizes with fit:"inside", so an odd aspect costs
-  // transparent margin rather than the art itself, which is a warning and not an
-  // error. It is also the only thing left filling result.warnings, since the
-  // ribbon side throws and validateManifest no longer produces warnings.
-  // Unexercised, that channel would rot.
+  // --- run: a medal warning reaches both the result and the log ---
+  // An undersized medal source is enlarged rather than refused, which is a
+  // warning and not an error. Unexercised, that channel would rot.
   await makeSheet(paths.ribbonSheet, 43, 14, [
     [1, 0, 0],
     [2, 0, 0],
@@ -1276,7 +1300,7 @@ async function main() {
   );
   fs.writeFileSync(
     path.join(dir, "wideM.png"),
-    await colorTile(140, 120, [3, 3, 3]),
+    await colorTile(35, 60, [3, 3, 3]),
   );
   fs.writeFileSync(
     paths.manifest,
@@ -1301,14 +1325,10 @@ async function main() {
     },
     error() {},
   };
-  const oddResult = await run(paths, spy);
-  ok(
-    "run(warnings): a wide medal source is reported, not silently letterboxed",
-    oddResult.warnings.some((w) => w.includes("70x60")),
-  );
+  await run(paths, spy);
   ok(
     "run(warnings): the warning reaches the log too",
-    warned.some((w) => w.includes("70x60")),
+    warned.some((w) => w.includes("35x60")),
   );
 
   // --- run: THE BUG. An occupied row, uploaded without `replace` ---
@@ -1444,6 +1464,46 @@ async function main() {
   ok("run(mid-sheet): the new tile landed on its catalog row", true);
   assert.deepStrictEqual(await rowColor(mid.ribbonSheet, 42), [3, 0, 0]);
   ok("run(mid-sheet): the row it displaced moved down one tile", true);
+  // The PR body tells the reviewer which awards should sit either side of the
+  // new tile, so the neighbors must be read after the shift, per sheet.
+  assert.deepStrictEqual(
+    midRes.tiles.map(({ kind, row, above, below }) => ({
+      kind,
+      row,
+      above,
+      below,
+    })),
+    [
+      { kind: "ribbon", row: 2, above: "Foo Ribbon", below: "Filler Ribbon" },
+      {
+        kind: "medal",
+        row: 0,
+        above: null,
+        below: `Baz "Q" Service Ribbon`,
+      },
+    ],
+  );
+  ok("run(mid-sheet): each tile names its neighbors on its own sheet", true);
+
+  // The preview shows those same neighbors: one column per tile, one cell per
+  // row, the medal column clamped at the top of its sheet.
+  const previewColor = await previewPixels(midRes.tiles, mid);
+  assert.deepStrictEqual(
+    [0, 1, 2].map((i) => previewColor(...previewCellCenter("ribbon", i))),
+    [
+      [2, 0, 0],
+      [77, 0, 0],
+      [3, 0, 0],
+    ],
+  );
+  assert.deepStrictEqual(
+    [0, 1].map((i) => previewColor(...previewCellCenter("medal", i))),
+    [
+      [0, 77, 0],
+      [0, 1, 0],
+    ],
+  );
+  ok("preview: each column shows the changed tile between its neighbors", true);
 
   // --- run: the other control. A new bottom-most award still appends ---
   const app = makeScratch("append", [
@@ -2492,10 +2552,17 @@ async function main() {
   const batchPaths = makeScratch("batchnoop", [
     { name: "R Moved", awardPriority: 0, awardType: "Ribbon" },
     { name: "R Same", awardPriority: 1, awardType: "Ribbon" },
+    {
+      name: "Both Same",
+      awardPriority: 2,
+      medalPriority: 2,
+      awardType: "Medal",
+    },
   ]);
   await makeSheet(batchPaths.ribbonSheet, 43, 14, [
     [4, 4, 4],
     [5, 5, 5],
+    [6, 6, 6],
   ]);
   await makeSheet(batchPaths.medalSheet, 70, 120, [[0, 1, 0]]);
   fs.writeFileSync(
@@ -2507,11 +2574,25 @@ async function main() {
     await colorTile(43, 14, [5, 5, 5]),
   );
   fs.writeFileSync(
+    path.join(batchPaths.uploadDir, "bothR.png"),
+    await colorTile(43, 14, [6, 6, 6]),
+  );
+  fs.writeFileSync(
+    path.join(batchPaths.uploadDir, "bothM.png"),
+    await colorTile(70, 120, [0, 1, 0]),
+  );
+  fs.writeFileSync(
     batchPaths.manifest,
     JSON.stringify(
       [
         { name: "R Moved", ribbon: "moved.png", replace: true },
         { name: "R Same", ribbon: "same.png", replace: true },
+        {
+          name: "Both Same",
+          ribbon: "bothR.png",
+          medal: "bothM.png",
+          replace: true,
+        },
       ],
       null,
       2,
@@ -2521,21 +2602,44 @@ async function main() {
   ok(
     "run(batch no-op): the tile that changed nothing is named",
     batchRes.warnings.some(
-      (w) => w.includes('"R Same"') && w.includes("already"),
+      (w) => w.startsWith("R Same ribbon:") && w.includes("same art"),
     ),
   );
   ok(
     "run(batch no-op): the tile that did change is not accused of it",
-    !batchRes.warnings.some((w) => w.includes('"R Moved"')),
+    !batchRes.warnings.some((w) => w.includes("R Moved")),
+  );
+  ok(
+    "run(batch no-op): an award with neither tile changed is not told one of them did",
+    batchRes.warnings.filter((w) => w.startsWith("Both Same")).length === 2 &&
+      !batchRes.warnings.some(
+        (w) => w.startsWith("Both Same") && w.includes("only meant to fix"),
+      ),
   );
   ok(
     "run(batch no-op): the run still completes, having placed the other tile",
-    batchRes.processed === 2 &&
+    batchRes.processed === 3 &&
       (await rowColor(batchPaths.ribbonSheet, 0)).join() === "9,9,9",
   );
   ok(
     "run(batch no-op): the row it would not have changed is untouched",
     (await rowColor(batchPaths.ribbonSheet, 14)).join() === "5,5,5",
+  );
+  // The PR names only awards whose art changed, and says which sheet an
+  // award has no tile on.
+  const batchRows = prBody(batchRes, "preview.png")
+    .split("\n")
+    .filter((line) => line.startsWith("| ") && !/^\| (Award|---) /.test(line));
+  ok(
+    "pr: only awards with changed art reach the title and table",
+    prTitle(batchRes.tiles).includes("R Moved") &&
+      !prTitle(batchRes.tiles).includes("Same") &&
+      batchRows.length === 1 &&
+      batchRows[0].startsWith("| R Moved |"),
+  );
+  ok(
+    "pr: an award with no tile on a sheet says so",
+    batchRows[0].endsWith("| No medal |"),
   );
 
   // --- an award on both sheets, fixing the art on only one of them ---
@@ -2586,9 +2690,22 @@ async function main() {
   );
   ok(
     "run(one-sided): the sheet that could not change says so",
-    oneSideRes.warnings.some(
-      (w) => w.includes('"Both Award"') && w.includes("ribbonSheet.png"),
-    ),
+    oneSideRes.warnings.some((w) => w.startsWith("Both Award ribbon:")),
+  );
+  ok(
+    "run(one-sided): the tile that did not change is marked unchanged",
+    oneSideRes.tiles.map((t) => `${t.kind}:${t.unchanged}`).join() ===
+      "ribbon:true,medal:false",
+  );
+  ok(
+    "pr: a tile that did not change is reported as not changed",
+    prBody(oneSideRes, "preview.png").includes("| Both Award | Not changed |"),
+  );
+  const oneSideColor = await previewPixels(oneSideRes.tiles, oneSide);
+  ok(
+    "preview: an unchanged tile is not drawn, only the changed one",
+    oneSideColor(...previewCellCenter("ribbon", 0)).join() === "128,128,128" &&
+      oneSideColor(...previewCellCenter("medal", 0)).join() === "0,9,0",
   );
 
   // --- run: a failed encode leaves BOTH sheets as they were ---
@@ -2698,7 +2815,7 @@ async function main() {
   );
   fs.writeFileSync(
     path.join(lostPaths.uploadDir, "wM.png"),
-    await colorTile(140, 120, [9, 9, 9]),
+    await colorTile(35, 60, [9, 9, 9]),
   );
   fs.writeFileSync(
     path.join(lostPaths.uploadDir, "sq.png"),
@@ -2727,13 +2844,12 @@ async function main() {
   );
   ok(
     "run(lost warning): a warning from an earlier entry survives a later throw",
-    lost.warnings.some((w) => w.includes("70x60")),
+    lost.warnings.some((w) => w.includes("35x60")),
   );
 
   // --- run: a medal source smaller than its tile is scaled up, and says so ---
-  // The aspect warnings cannot see this one: 35x60 fits 70x120 exactly, filling
-  // the tile edge to edge with no margin to report. It is simply blurred, and
-  // once the source is consumed there is nothing left to compare it against.
+  // 35x60 fits 70x120 exactly, so the tile looks complete. It is simply
+  // blurred, and once the source is consumed nothing is left to compare it to.
   const small = makeScratch("upscale", [
     {
       name: "Both Award",
@@ -2769,9 +2885,9 @@ async function main() {
   );
   const smallRes = await run(small, silent());
   ok(
-    "run(upscale): a medal source below tile size is reported, not silently blurred",
+    "run(upscale): a medal source below tile size is reported against its award",
     smallRes.warnings.some(
-      (w) => w.includes("35x60") && w.includes("scaled UP"),
+      (w) => w.startsWith("Both Award medal:") && w.includes("35x60"),
     ),
   );
 
