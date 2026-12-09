@@ -6,6 +6,9 @@ const dns = require("dns");
 const http = require("http");
 const net = require("net");
 const tls = require("tls");
+const { mock } = require("node:test");
+const { setImmediate: nextTurn } = require("node:timers/promises");
+const { format } = require("node:util");
 
 const SENTINEL = "SENTINEL-MEDAL-RECIPIENT-TOKEN";
 
@@ -240,7 +243,164 @@ const redirectUpstreamTo = (port) => {
   };
 };
 
+async function testRefreshCoordination() {
+  const {
+    updateMedalRecipientRosterCache: refresh,
+    recoverMedalRecipientRosterCache: recover,
+    getCachedMedalRecipientRoster: snapshot,
+    cacheTime,
+  } = cacheManager;
+  const combat = "/api/v1/roster/1/lite";
+  const reserve = "/api/v1/roster/2/lite";
+  let now = 1000;
+  let requests = 0;
+  const failedFeed = () => {
+    throw new Error(SENTINEL);
+  };
+  const available = (path) => rosterResponses[path];
+  let respond = (path) => (path === combat ? failedFeed() : available(path));
+  const originalAdapter = axios.defaults.adapter;
+  // Control final transport outcomes here. The HTTP stub below separately
+  // exercises the real Axios transport, source URLs, headers and filtering.
+  axios.defaults.adapter = async ({ url }) => {
+    requests++;
+    return { data: await respond(new URL(url).pathname) };
+  };
+  const clock = mock.method(performance, "now", () => now);
+  const wallClock = mock.method(Date, "now", () => 1_000_000 + now);
+  const errors = mock.method(console, "error", () => {});
+  try {
+    assert.strictEqual(await refresh(), null);
+    assert.strictEqual(snapshot(), undefined);
+    assert.strictEqual(cacheTime.medalRecipients, undefined);
+    assert.strictEqual(await recover(), null);
+    assert.strictEqual(requests, 5, "cold failure starts a recovery cooldown");
+
+    // A scheduled retry may start during cooldown. Combat fails immediately,
+    // but Reserve is still pending when the ten recovery callers arrive.
+    const reserveGate = Promise.withResolvers();
+    respond = (path) => {
+      if (path === reserve) return reserveGate.promise;
+      return path === combat ? failedFeed() : available(path);
+    };
+    const scheduled = refresh();
+    await nextTurn(); // Drain the rejected feed's promise handlers.
+    let finished = 0;
+    const callers = Array.from({ length: 10 }, () =>
+      recover().then((result) => {
+        finished++;
+        return result;
+      }),
+    );
+    await nextTurn();
+    assert.strictEqual(
+      finished,
+      0,
+      "recovery waits for the active batch, even during cooldown",
+    );
+    now += 60_000;
+    reserveGate.resolve(available(reserve));
+    assert.ok(
+      (await Promise.all([scheduled, ...callers])).every(
+        (result) => result === null,
+      ),
+    );
+    assert.strictEqual(
+      requests,
+      10,
+      "ten callers joined one five-source refresh",
+    );
+    assert.strictEqual(snapshot(), undefined);
+
+    now += 29_999;
+    assert.strictEqual(await recover(), null);
+    assert.strictEqual(
+      requests,
+      10,
+      "cooldown starts when the last feed settles",
+    );
+    now++;
+    respond = () => ({ profiles: {} });
+    const retries = Array.from({ length: 10 }, recover);
+    const [recovered, ...joined] = await Promise.all([...retries, refresh()]);
+    assert.deepStrictEqual(
+      recovered,
+      { profiles: {} },
+      "empty profile maps are a valid snapshot",
+    );
+    assert.ok(joined.every((result) => result === recovered));
+    assert.strictEqual(
+      requests,
+      15,
+      "at 30 seconds recovery starts one batch and the scheduler joins it",
+    );
+    const publishedAt = cacheTime.medalRecipients;
+    assert.strictEqual(publishedAt, Date.now());
+    now++;
+
+    const backgroundGate = Promise.withResolvers();
+    respond = (path) =>
+      path === combat ? backgroundGate.promise : available(path);
+    const background = refresh();
+    assert.strictEqual(
+      await Promise.race([recover(), nextTurn()]),
+      recovered,
+      "an existing snapshot is available while a background refresh is pending",
+    );
+    backgroundGate.reject(new Error(SENTINEL));
+    assert.strictEqual(await background, null);
+    assert.strictEqual(requests, 20);
+    assert.strictEqual(await recover(), recovered);
+    assert.strictEqual(cacheTime.medalRecipients, publishedAt);
+
+    for (const [id, data] of [
+      [1, {}],
+      [2, { profiles: null }],
+      [3, { profiles: [] }],
+      [4, { profiles: "invalid" }],
+      [6, {}],
+    ]) {
+      respond = (path) =>
+        path === `/api/v1/roster/${id}/lite` ? data : available(path);
+      assert.strictEqual(
+        await refresh(),
+        null,
+        `roster ${id} must supply a profiles object`,
+      );
+      assert.strictEqual(snapshot(), recovered);
+      assert.strictEqual(cacheTime.medalRecipients, publishedAt);
+    }
+    // A successful scheduled refresh during cooldown replaces the snapshot.
+    // The Retired source still wins a shared profile ID over Combat.
+    respond = (path) =>
+      path === combat
+        ? { profiles: { 1005: available(combat).profiles[1001] } }
+        : available(path);
+    const replacement = await refresh();
+    assert.deepStrictEqual(
+      replacement.profiles[1005],
+      available("/api/v1/roster/6/lite").profiles[1005],
+    );
+    assert.strictEqual(await recover(), replacement);
+    assert.strictEqual(cacheTime.medalRecipients, Date.now());
+    const messages = errors.mock.calls.map((call) => format(...call.arguments));
+    assert.ok(
+      messages.length > 0 &&
+        messages.every((message) => !message.includes(SENTINEL)),
+    );
+    console.log(
+      "cacheManager: shared Medal refresh, cooldown, recovery and atomic publication — OK",
+    );
+  } finally {
+    errors.mock.restore();
+    wallClock.mock.restore();
+    clock.mock.restore();
+    axios.defaults.adapter = originalAdapter;
+  }
+}
+
 const main = async () => {
+  await testRefreshCoordination();
   const { server, port, requestsSeen, authHeadersSeen } = await startStub();
 
   const restoreNetwork = redirectUpstreamTo(port);
@@ -262,9 +422,8 @@ const main = async () => {
   });
 
   try {
-    await cacheManager.updateMedalRecipientRosterCache();
-
-    const result = cacheManager.getCachedMedalRecipientRoster();
+    const result = await cacheManager.updateMedalRecipientRosterCache();
+    assert.strictEqual(cacheManager.getCachedMedalRecipientRoster(), result);
 
     assert.ok(
       result,
