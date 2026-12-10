@@ -37,7 +37,7 @@ export default async function GetCanvasObject(userName) {
   let tabCount = 0;
 
   const awardMap = new Map();
-  const departmentCrests = new Map();
+  const departmentCrests = new Set();
   const AwardRegistryInstance = new AwardRegistry();
   const UnitCrestRegistery = new DepartmentCrestRegistry();
 
@@ -68,7 +68,7 @@ export default async function GetCanvasObject(userName) {
         medalCrest.crestImage,
       );
 
-      departmentCrests.set(crest.crestName, crest);
+      departmentCrests.add(crest.crestName, crest);
     }
 
     //A member can hold a combat badge their MOS does not wear — an aircrew
@@ -291,7 +291,7 @@ export default async function GetCanvasObject(userName) {
       true,
       primaryBilletCrest.crestImage,
     );
-    departmentCrests.set(crest.crestName, crest);
+    departmentCrests.add(crest.crestName, crest);
   }
 
   for (let i in data.secondaries) {
@@ -305,7 +305,7 @@ export default async function GetCanvasObject(userName) {
         false,
         secondaryBilletCrest.crestImage,
       );
-      departmentCrests.set(crest.crestName, crest);
+      departmentCrests.add(crest.crestName, crest);
     }
   }
 
