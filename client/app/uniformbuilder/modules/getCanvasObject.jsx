@@ -57,15 +57,15 @@ export default async function GetCanvasObject(userName) {
 
     //Check to see if a medal is a crest granting one, if so we add the crest to the crest set.
 
-    const medalCrest = UnitCrestRegistery.getCrestByPosition(
-      data.awards[i].awardDetails,
-    );
+    if (awardType == AwardType.MedalGrantsCrest) {
+      const foundCrest = UnitCrestRegistery.getCrestByPosition(
+        data.awards[i].awardDetails,
+      );
 
-    if (registryDetails.awardType == AwardType.MedalGrantsCrest && medalCrest) {
       const crest = new DepartmentCrest(
-        medalCrest.crestName,
+        foundCrest.crestName,
         false,
-        medalCrest.crestImage,
+        foundCrest.crestImage,
       );
 
       departmentCrests.add(crest.crestName, crest);
