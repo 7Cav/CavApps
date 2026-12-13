@@ -254,11 +254,11 @@ async function testRefreshCoordination() {
   const reserve = "/api/v1/roster/2/lite";
   let now = 1000;
   let requests = 0;
-  const failedFeed = () => {
-    throw new Error(SENTINEL);
-  };
   const available = (path) => rosterResponses[path];
-  let respond = (path) => (path === combat ? failedFeed() : available(path));
+  let respond = (path) => {
+    if (path === combat) throw new Error(SENTINEL);
+    return available(path);
+  };
   const originalAdapter = axios.defaults.adapter;
   // Control final transport outcomes here. The HTTP stub below separately
   // exercises the real Axios transport, source URLs, headers and filtering.
@@ -281,7 +281,15 @@ async function testRefreshCoordination() {
     const reserveGate = Promise.withResolvers();
     respond = (path) => {
       if (path === reserve) return reserveGate.promise;
-      return path === combat ? failedFeed() : available(path);
+      if (path === combat)
+        throw new axios.AxiosError(
+          "Request failed with status code 401",
+          "ERR_BAD_REQUEST",
+          { headers: { Authorization: `Bearer ${SENTINEL}` } },
+          null,
+          { status: 401 },
+        );
+      return available(path);
     };
     const scheduled = refresh();
     await nextTurn(); // Drain the rejected feed's promise handlers.
@@ -347,7 +355,9 @@ async function testRefreshCoordination() {
       recovered,
       "an existing snapshot is available while a background refresh is pending",
     );
-    backgroundGate.reject(new Error(SENTINEL));
+    backgroundGate.reject(
+      new axios.AxiosError("timeout of 5000ms exceeded", "ECONNABORTED"),
+    );
     assert.strictEqual(await background, null);
     assert.strictEqual(requests, 20);
     assert.strictEqual(await recover(), recovered);
@@ -383,11 +393,19 @@ async function testRefreshCoordination() {
     );
     assert.strictEqual(await recover(), replacement);
     assert.strictEqual(cacheTime.medalRecipients, Date.now());
-    const messages = errors.mock.calls.map((call) => format(...call.arguments));
-    assert.ok(
-      messages.length > 0 &&
-        messages.every((message) => !message.includes(SENTINEL)),
-    );
+
+    // Even an Axios adapter's message can contain credentials.
+    respond = () => {
+      throw new axios.AxiosError(`Authorization: Bearer ${SENTINEL}`);
+    };
+    assert.strictEqual(await refresh(), null);
+    const messages = errors.mock.calls
+      .map((call) => format(...call.arguments))
+      .join("\n");
+    assert.match(messages, /Roster 1.*Request failed with status code 401/);
+    assert.match(messages, /Roster 1.*timeout of 5000ms exceeded/);
+    assert.doesNotMatch(messages, /authorization|bearer/i);
+    assert.ok(!messages.includes(SENTINEL));
     console.log(
       "cacheManager: shared Medal refresh, cooldown, recovery and atomic publication — OK",
     );

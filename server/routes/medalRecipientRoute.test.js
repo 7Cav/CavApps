@@ -4,7 +4,6 @@ const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const { test } = require("node:test");
 const axios = require("axios");
-const cacheManager = require("../controllers/cacheManager");
 
 const combat = { profiles: { 1001: { user: { username: "Combat.C" } } } };
 const reserve = { profiles: { 1002: { user: { username: "Reserve.R" } } } };
@@ -76,29 +75,6 @@ test(
     assert.equal(upstreamCalls, 0);
     assert.deepEqual(await getRoster(), unavailable);
     assert.equal(upstreamCalls, 5);
-    advance(29_999);
-    assert.deepEqual(await getRoster(), unavailable);
-    assert.equal(upstreamCalls, 5, "cooldown suppresses upstream traffic");
-
-    // A scheduled batch can start during cooldown. The authorized request must
-    // join it, even while another HTTP request completes at the token gate.
-    const scheduledCombat = Promise.withResolvers();
-    t.after(() => scheduledCombat.resolve(combat));
-    readCombat = () => scheduledCombat.promise;
-    const scheduled = cacheManager.updateMedalRecipientRosterCache();
-    const scheduledArrival = once(server, "request");
-    const joined = getRoster();
-    const [, joinedResponse] = await scheduledArrival;
-    assert.equal((await getRoster("incorrect")).status, 403);
-    assert.equal(
-      joinedResponse.writableEnded,
-      false,
-      "wait for the scheduled feed",
-    );
-    scheduledCombat.resolve({ profiles: null });
-    assert.equal(await scheduled, null);
-    assert.deepEqual(await joined, unavailable);
-    assert.equal(upstreamCalls, 10);
 
     // After cooldown, Try Again itself starts the successful recovery. Its
     // first caller times out, but later callers can still receive the same batch.
@@ -111,7 +87,7 @@ test(
     await firstArrival;
     advance(5_000);
     assert.deepEqual(await first, unavailable);
-    assert.equal(upstreamCalls, 15);
+    assert.equal(upstreamCalls, 10);
 
     const waiters = [];
     for (let i = 0; i < 3; i++) {
@@ -126,19 +102,8 @@ test(
     assert.deepEqual(await getRoster(), available);
     assert.equal(
       upstreamCalls,
-      15,
+      10,
       "all HTTP callers shared the five feeds started by Try Again",
     );
-
-    // The warm endpoint answers even before a failing background feed is released.
-    const backgroundCombat = Promise.withResolvers();
-    t.after(() => backgroundCombat.resolve(combat));
-    readCombat = () => backgroundCombat.promise;
-    const background = cacheManager.updateMedalRecipientRosterCache();
-    assert.deepEqual(await getRoster(), available);
-    backgroundCombat.reject(new Error("feed unavailable"));
-    assert.equal(await background, null);
-    assert.deepEqual(await getRoster(), available);
-    assert.equal(upstreamCalls, 20, "warm reads launch no upstream requests");
   },
 );

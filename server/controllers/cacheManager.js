@@ -67,6 +67,21 @@ const updateReserveRosterCache = async () => {
   }
 };
 
+const medalRequestFailure = (id, reason) => {
+  const summary = `Roster ${id} request failed`;
+  if (!axios.isAxiosError(reason)) return summary;
+
+  // Axios carries headers on the error, and adapters can supply custom messages.
+  const { message } = reason;
+  if (
+    typeof message !== "string" ||
+    /[\r\n]|\b(?:authorization|bearer)\b/i.test(message) ||
+    (API_TOKEN && message.includes(API_TOKEN))
+  )
+    return summary;
+  return `${summary}: ${message}`;
+};
+
 const refreshMedalRecipientRoster = async () => {
   try {
     const requestOptions = {
@@ -94,7 +109,7 @@ const refreshMedalRecipientRoster = async () => {
       (result, index) => {
         const id = rosterIds[index];
         if (result.status === "rejected")
-          throw new Error(`Roster ${id} request failed`);
+          throw new Error(medalRequestFailure(id, result.reason));
         const profiles = result.value?.profiles;
         if (
           !profiles ||
