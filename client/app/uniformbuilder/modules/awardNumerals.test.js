@@ -61,14 +61,17 @@ const rowsOf = (awardName, detailsList) =>
  * ribbon, n draws the "n" image. Ribbons sit at index 1 and medals at index 3
  * of the array GetCanvasObject returns.
  */
-const numeralFor = async (awardName, rows) => {
+const awardFor = async (awardName, rows) => {
   const payload = rosterResponse(rows);
   globalThis.fetch = async () => ({ status: 200, json: async () => payload });
   const [, ribbons, , medals] = await GetCanvasObject(payload.user.username);
   const award = [...ribbons, ...medals].find((a) => a.awardTitle === awardName);
   assert.notStrictEqual(award, undefined, `${awardName} was not built`);
-  return award.ribbonDisplayedAttachmentCount;
+  return award;
 };
+
+const numeralFor = async (awardName, rows) =>
+  (await awardFor(awardName, rows)).ribbonDisplayedAttachmentCount;
 
 // ── Air Medal: the numeral is the row count ──────────────────────────────────
 
@@ -156,6 +159,21 @@ await test("two NCOPDR rows with blank details draw a plain ribbon", async () =>
 await test("two Meritorious Service Medals still draw one oak leaf cluster", async () => {
   const msm = "Meritorious Service Medal";
   assert.strictEqual(await numeralFor(msm, rowsOf(msm, ["", ""])), 1);
+});
+
+// The valor device images stop at 14 clusters. A V row anywhere in the list
+// must cap the count there, or the canvas asks for an image that is missing
+// and draws the ribbon and medal bare.
+await test("16 ARCOMs with a later V row draw the V and 14 clusters, the highest valor image", async () => {
+  const arcom = "Army Commendation Medal";
+  const rows = [
+    ...rowsOf(arcom, Array(5).fill("")),
+    ...rowsOf(`${arcom} with Valor Device`, [""]),
+    ...rowsOf(arcom, Array(10).fill("")),
+  ];
+  const award = await awardFor(arcom, rows);
+  assert.strictEqual(award.ribbonAttachmentType, "oakClustersValor");
+  assert.strictEqual(award.ribbonDisplayedAttachmentCount, 14);
 });
 
 // ── An award with no device stays plain ─────────────────────────────────────

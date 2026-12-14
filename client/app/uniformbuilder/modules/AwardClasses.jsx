@@ -1,5 +1,6 @@
 import {
   AwardAttachmentType,
+  MAX_AWARD_COUNT,
   hasValorDevice,
   parseNcoRankNumeral,
   stripValorDevice,
@@ -51,9 +52,10 @@ export class Ribbon extends Award {
       this.displayNumeral(this.ribbonTrueAttachmentCount + 1);
       return;
     }
-    if (this.ribbonTrueAttachmentCount <= this.maxAwardcount) {
-      this.ribbonDisplayedAttachmentCount++;
-    }
+    this.ribbonDisplayedAttachmentCount = Math.min(
+      this.ribbonTrueAttachmentCount,
+      this.maxAwardcount,
+    );
   }
 
   // A numeral of 1 is never drawn; the ribbon stays plain. For a numeral,
@@ -82,16 +84,18 @@ export class MedalWithValor extends Medal {
     super(data, AwardRegistry);
 
     if (hasValorDevice(this.awardTitle)) {
-      this.overrideAwardTitle(data.awardName);
+      this.awardTitle = stripValorDevice(data.awardName);
+      this.addValorDevice();
     }
   }
 
-  overrideAwardTitle(awardName) {
-    const baseAwardName = stripValorDevice(awardName);
-    this.awardTitle = baseAwardName;
+  // A V row can arrive after clusters are counted. The valor images stop
+  // below the plain ones, so the count is capped again here.
+  addValorDevice() {
     this.hasValorDevice = true;
     this.ribbonAttachmentType = AwardAttachmentType.OAK_CLUSTERS_VALOR;
-    this.maxAwardcount = 14;
+    this.maxAwardcount = MAX_AWARD_COUNT[this.ribbonAttachmentType];
+    this.calculateNewDisplayCount();
   }
 }
 
