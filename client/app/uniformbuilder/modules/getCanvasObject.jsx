@@ -16,7 +16,6 @@ import {
 import GetUserInfo from "./GetUserInfo";
 import {
   AwardType,
-  AwardAttachmentType,
   hasValorDevice,
   stripValorDevice,
   displayableBadgeFamilies,
@@ -91,12 +90,8 @@ export default async function GetCanvasObject(userName) {
         continue;
       }
 
-      if (existingAward instanceof MedalWithValor) {
-        if (valorDevice) {
-          existingAward.hasValorDevice = true;
-          existingAward.ribbonAttachmentType =
-            AwardAttachmentType.OAK_CLUSTERS_VALOR;
-        }
+      if (valorDevice && existingAward instanceof MedalWithValor) {
+        existingAward.addValorDevice();
       }
 
       if (existingAward instanceof MedalTiered) {
