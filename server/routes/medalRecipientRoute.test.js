@@ -5,16 +5,74 @@ const { once } = require("node:events");
 const { test } = require("node:test");
 const axios = require("axios");
 
-const combat = { profiles: { 1001: { user: { username: "Combat.C" } } } };
-const reserve = { profiles: { 1002: { user: { username: "Reserve.R" } } } };
+const combat = {
+  profiles: {
+    1001: {
+      user: {
+        userId: "9001",
+        username: "Combat.C",
+        email: "omit@example.test",
+      },
+      rank: {
+        rankId: "20",
+        rankShort: "SPC",
+        rankFull: "Specialist",
+        rankImageUrl: "https://example.test/rank",
+      },
+      realName: "Casey Morgan Combat",
+      roster: "ROSTER_TYPE_COMBAT",
+      primary: { positionId: "11", positionTitle: "Trooper", notes: "omit" },
+      secondaries: [
+        { positionId: "21", positionTitle: "Instructor", notes: "omit" },
+      ],
+      discordId: "synthetic-discord",
+      uniformUrl: "https://example.test/uniform",
+      joinDate: "2020-01-01",
+      consoleGamertag: "synthetic-gamertag",
+    },
+  },
+};
+const reserve = {
+  profiles: {
+    1002: {
+      user: { userId: 9002, username: "Reserve.R" },
+      rank: { rankId: 18, rankShort: "SGT", rankFull: "Sergeant" },
+      realName: "Riley Reserve",
+      roster: "ROSTER_TYPE_RESERVE",
+      primary: null,
+      secondaries: {
+        billet: { positionId: 32, positionTitle: "Clerk", notes: "omit" },
+      },
+    },
+  },
+};
 const available = {
   status: 200,
-  body: { profiles: { ...combat.profiles, ...reserve.profiles } },
+  body: {
+    profiles: {
+      1001: {
+        user: { userId: "9001", username: "Combat.C" },
+        rank: { rankId: "20", rankShort: "SPC", rankFull: "Specialist" },
+        realName: "Casey Morgan Combat",
+        roster: "ROSTER_TYPE_COMBAT",
+        primary: { positionId: "11", positionTitle: "Trooper" },
+        secondaries: [{ positionId: "21", positionTitle: "Instructor" }],
+      },
+      1002: {
+        user: { userId: 9002, username: "Reserve.R" },
+        rank: { rankId: 18, rankShort: "SGT", rankFull: "Sergeant" },
+        realName: "Riley Reserve",
+        roster: "ROSTER_TYPE_RESERVE",
+        primary: null,
+        secondaries: { billet: { positionId: 32, positionTitle: "Clerk" } },
+      },
+    },
+  },
 };
 const unavailable = { status: 503, body: "Cache is empty" };
 
 test(
-  "authenticated Medal requests share recovery and keep independent HTTP deadlines",
+  "the authenticated Medal route returns only worksheet fields after shared recovery and on cache hits",
   { timeout: 10_000 },
   async (t) => {
     const token = "test-medal-route";
@@ -98,8 +156,8 @@ test(
     advance(4_999);
     heldCombat.resolve(combat);
     for (const response of await Promise.all(waiters))
-      assert.deepEqual(response, available);
-    assert.deepEqual(await getRoster(), available);
+      assert.deepEqual(response, available, "recovered roster");
+    assert.deepEqual(await getRoster(), available, "cached roster");
     assert.equal(
       upstreamCalls,
       10,
