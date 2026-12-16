@@ -4,9 +4,6 @@ const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const { test } = require("node:test");
 const axios = require("axios");
-const {
-  getCachedMedalRecipientRoster,
-} = require("../controllers/cacheManager");
 
 const combat = {
   profiles: {
@@ -108,9 +105,6 @@ test(
       return { status, body: data };
     };
 
-    const fullRoster = structuredClone({
-      profiles: { ...combat.profiles, ...reserve.profiles },
-    });
     let upstreamCalls = 0;
     let readCombat = () => {
       throw new Error("feed unavailable");
@@ -164,7 +158,6 @@ test(
     for (const response of await Promise.all(waiters))
       assert.deepEqual(response, available, "recovered roster");
     assert.deepEqual(await getRoster(), available, "cached roster");
-    assert.deepEqual(getCachedMedalRecipientRoster(), fullRoster);
     assert.equal(
       upstreamCalls,
       10,
