@@ -76,6 +76,8 @@ services:
     build:
       context: ./client
       dockerfile: ./client.Dockerfile
+    # The image runs as node, but Docker creates the volumes below root-owned.
+    user: root
     volumes:
       - ./client:/client
       - /client/node_modules
