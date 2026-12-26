@@ -76,6 +76,8 @@ services:
     build:
       context: ./client
       dockerfile: ./client.Dockerfile
+    # The image runs as node, but npm install here writes root-owned node_modules.
+    user: root
     volumes:
       - ./client:/client
       - /client/node_modules

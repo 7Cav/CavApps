@@ -16,6 +16,13 @@ RUN npm install
 
 COPY . .
 
+# `next build` runs at container start and writes .next/. /client itself stays
+# root-owned: a user who owns a directory can replace root-owned files in it.
+
+RUN install -d -o node -g node .next
+
+USER node
+
 # The release tag, passed by the deploy workflow. GET /version reports it.
 # A local build leaves it empty and the route answers "dev". Declared last so
 # a new tag rebuilds only this layer.
