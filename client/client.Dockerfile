@@ -16,6 +16,13 @@ RUN npm install
 
 COPY . .
 
+# `next build` runs at container start and creates .next/ and cache/ here. Only
+# the directory is chowned, so the app cannot change its source or node_modules.
+
+RUN chown node:node /client
+
+USER node
+
 # The release tag, passed by the deploy workflow. GET /version reports it.
 # A local build leaves it empty and the route answers "dev". Declared last so
 # a new tag rebuilds only this layer.
