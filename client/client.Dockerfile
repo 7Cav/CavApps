@@ -16,10 +16,10 @@ RUN npm install
 
 COPY . .
 
-# `next build` runs at container start and creates .next/ and cache/ here. Only
-# the directory is chowned, so the app cannot change its source or node_modules.
+# `next build` runs at container start and writes .next/. /client itself stays
+# root-owned: a user who owns a directory can replace root-owned files in it.
 
-RUN chown node:node /client
+RUN install -d -o node -g node .next
 
 USER node
 
